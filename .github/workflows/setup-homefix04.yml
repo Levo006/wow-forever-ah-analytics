@@ -1,0 +1,72 @@
+name: Einmal-Setup Startseite 04.12.
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Code-Backup
+        run: git archive --format=tar.gz -o /tmp/before-homefix04.tar.gz HEAD .github static tests ahanalytics README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: before-homefix04
+          path: /tmp/before-homefix04.tar.gz
+      - name: Patch anwenden
+        run: |
+          set -euo pipefail
+          cat > /tmp/patch.b64 <<'B64'
+          H4sIAAAAAAAC/4VTzXLTMBC++yl23DLj1JHz26bYTVtmOJQpcKC9U0Vex2JsySPJaVJP3obH4NYX
+          Q7IJpDQMF3t/vv1Wu/qU8iwDQpbcAB1oQw1nA1pV0TcNi5e+x0WKa5iOxqfns7Momg1ZhnQEo+Hw
+          bDr1CCF/M3hhGL5iub4GMp3O+jMIu58NZLVghksBuSzxDqlieZDLWmMPGg88oHoj2B/UiuPje6rz
+          haQqDVQLAmBSaANtGcyB1erGmYGKKqpoqXuJRwBKykXEhUB1c//po8W97hjCw0XKV8DTuS/wUd/L
+          ygdWUK3nfmn8y4uBzV4+JF54gO7fpc4nxgZ2BLbRq+aJG0ShXbT6bPHBceAf7Yh6XbYbk4uqNraf
+          A+So5Afn+x2CGkNZ/q42ksmyKtBg0ML7v9FfUNeF0X6v3+2rDwE3PZhfQlBIRt2So9wu2A004AbL
+          wXHDTeSsrzzdtk5baD24Av+qdea+HWk/E4Pvbx/cudMDKktR86UguGY5FUuMmN6T3IHkL/2dj4fn
+          s7ezKMJsOKXT7KD+DpW/EOMhgFPm6WTSn0Dofq0yTQpNRdOUi6W7vHg0qdbJLrCQxsiyi209iBQy
+          XiGRii+50M1CKnuPXVm1Bi0Lu5MVVQEhXaqXlFRZaAc532NuA2cd7ZFbO+m4daOZkkVB9gvHww54
+          XWLKaVDSNXnkqcnj2dBmek17b6RSnCHRdWlLN01WoEUpWsXukyzprt8BMEQLI5qO0i77TWJwbQgt
+          7AJjhsKg2pXZR2fFa7ryJpPW1PwJ4/Gpo/7fIN0cWy8cnMBdzfKVVJrlxfP3JULBcYkCnn8sUEFq
+          rVsU4onmBbmlyqBIwL0XkAubonVmIQrujE1ptF3hZOCFkVM+NE+k1VE8GdqdhdHuWULTnSR+GY6x
+          rMwGmpTrqqCbWEiByR7yJ2EzCJA/BQAA
+          B64
+          base64 -d /tmp/patch.b64 | gzip -d > /tmp/homefix.patch
+          echo '32dd06436a459351a060df1696a02873fcc01ac6989b82eab52810695a1c6f32  /tmp/homefix.patch' | sha256sum -c -
+          git apply --check /tmp/homefix.patch
+          git apply /tmp/homefix.patch
+      - name: Regressionstests
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests
+          node tests/recipes_core.test.js
+          node tests/category_filters.test.js
+          node tests/i18n.test.js
+          node tests/goblins.test.js
+          node tests/watchlist.test.js
+          node tests/focus.test.js
+          node --check static/app.js && node --check static/static-api.js && node --check static/i18n.js
+      - name: Einspielen
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add static
+          git commit -m 'Startseite: Suchvorschlaege ueber Karten, News oben'
+          git rm .github/workflows/setup-homefix04.yml
+          git commit -m 'Einmal-Setup-Workflow entfernt'
+          git pull --rebase origin main
+          git push
+      - name: Veroeffentlichung starten
+        run: gh workflow run update.yml --ref main
