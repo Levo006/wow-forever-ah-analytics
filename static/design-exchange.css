@@ -533,3 +533,7 @@ td {padding-top:13px;padding-bottom:13px;}
 .recipe-origins{border-top:1px solid var(--border);margin-top:18px;padding-top:16px;}
 #item-recipes{scroll-margin-top:120px;}
 @media(max-width:700px){.item-price-summary{flex-wrap:wrap;gap:16px;}.item-price-summary .btn{width:100%;text-align:center;}.item-current-price{font-size:25px;}#item-recipes{scroll-margin-top:20px;}}
+/* Suchvorschläge liegen über den Kennzahl-Karten; News oben auf der Startseite */
+.hero {z-index:30;}
+.news-top {margin:0;}
+.news-top:empty {display:none;margin:0;}

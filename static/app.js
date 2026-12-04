@@ -447,7 +447,7 @@ function homeSearch(house) {
 
 async function viewDashboard(r) {
   const house = curHouse(r.params);
-  main.innerHTML = homeSearch(house) + `<div id="newsTop" class="mt"></div>`;
+  main.innerHTML = `<div id="newsTop" class="news-top"></div>` + homeSearch(house);
   renderNews($("#newsTop"));
   const input = $("#heroInput");
   attachAutocomplete(input, $("#heroResults"), house, (it) => (location.hash = `/item/${it.item_id}${it.house_id ? "?house=" + it.house_id : ""}`));
