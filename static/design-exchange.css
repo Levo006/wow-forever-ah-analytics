@@ -537,3 +537,14 @@ td {padding-top:13px;padding-bottom:13px;}
 .hero {z-index:30;}
 .news-top {margin:0;}
 .news-top:empty {display:none;margin:0;}
+
+/* Politur 04.12.: weiche Aenderungs-Chips, ruhige Hover-Zustaende (nur Optik, keine Layout-Aenderung) */
+.chg.up,.chg.down {display:inline-block;padding:1px 7px;border-radius:999px;font-weight:650;background:color-mix(in srgb,currentColor 11%,transparent);white-space:nowrap;}
+.kpi,.adventure-link {transition:transform .2s,border-color .2s,box-shadow .2s;}
+.kpi:hover {transform:translateY(-2px);border-color:color-mix(in srgb,var(--tone,#66c6d2) 50%,var(--border));box-shadow:0 10px 26px color-mix(in srgb,var(--tone,#66c6d2) 14%,transparent);}
+.kpi::before {transition:width .25s;}
+.kpi:hover::before {width:64px;}
+.adventure-link:hover {box-shadow:0 10px 26px color-mix(in srgb,var(--link) 14%,transparent);}
+.t tbody tr[data-href] td:first-child {transition:box-shadow .15s;}
+.t tbody tr[data-href]:hover td:first-child {box-shadow:inset 3px 0 0 var(--accent);}
+@media(prefers-reduced-motion:reduce){.kpi:hover,.adventure-link:hover{transform:none;}}
