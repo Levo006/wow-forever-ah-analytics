@@ -1,0 +1,70 @@
+name: Einmal-Setup Design-Politur 04.12.
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Code-Backup
+        run: git archive --format=tar.gz -o /tmp/before-polish04.tar.gz HEAD .github static tests ahanalytics README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: before-polish04
+          path: /tmp/before-polish04.tar.gz
+      - name: Patch anwenden
+        run: |
+          set -euo pipefail
+          cat > /tmp/patch.b64 <<'B64'
+          H4sIAAAAAAAC/5VTwY6bMBS88xVPqlZKCiaQELbrXLbaSw+V2mtb9WDsB1gBG9lmkzTaf68hoZuN
+          tqtWSIDH741nxraQZQmEVNIBW1jHnOQLgVZWiuCe10xVGHNroXhjMpBK4B6wTDKWlXGcJB9ui2QN
+          aZLkWRYQQt7kDsIwfJv//h7IenUbrSAcPmkGHnECjh0TQqqKON3RdNXtNxNQaOd0e8KeAohrNBqO
+          v8iolK6SEVS4s0MrHFtmKqnoS5hi27kDHIW0XcMOVGmFm4vKMAgX7+GrbqTrDSRZnC5jCjuUvEb4
+          iH4l06vKkodadjYC09eyQvikH9GQ7723O5TATPnmL52T2wi2KBXCZ3bQvSN/GObwfhGEMa+ruO+i
+          8Sv0Tj0Lk6rxfaRoNN9OCdC028Otd19o42mIYUL2lt7d3Xms1MoRL7SqHc3XyaZgfFsZ3StBuW60
+          Ia3cz6QCa6oi4r0xqNzDMAFpehM5w5Tt2ADON7taOiR+yNEHtDOsG5KJt52MYiYefU1vkHh9WziO
+          jdJJrej4W2rTQry00VnjuPYZ2BNbM29zGE6MtB6yO/MMzSeahjn8NiPLbj/fXDK94uWRmRnxe6sw
+          epfnPBfLOayTmzN+ap4PLNPyNPGn2Ce5zP3r3/jS7CqiST0t0IvGFznspHC197i+MvlcPFbQPBsP
+          cniV6ZTIfwoeWv8i1IErtDiAMz8Ec4zUBsuf/q7RUhrrCK9lI144uNyq9GzjVZKz1muqC+lSWXTg
+          rywk/jlJZZxP2u5bFJLNOk+GxhKDoucoSKtHHafh/PicYfRqWBenZ7zQT0/Bb25ggBAEBQAA
+          B64
+          base64 -d /tmp/patch.b64 | gzip -d > /tmp/polish.patch
+          echo 'dee5cfcee8fe3175f66860c92be80cce6995539013f28f82ed6c0113e67bebd5  /tmp/polish.patch' | sha256sum -c -
+          git apply --check /tmp/polish.patch
+          git apply /tmp/polish.patch
+      - name: Regressionstests
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests
+          node tests/recipes_core.test.js
+          node tests/category_filters.test.js
+          node tests/i18n.test.js
+          node tests/goblins.test.js
+          node tests/watchlist.test.js
+          node tests/focus.test.js
+          node --check static/app.js && node --check static/static-api.js && node --check static/i18n.js
+      - name: Einspielen
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add static
+          git commit -m 'Design-Politur: Aenderungs-Chips und Hover-Zustaende'
+          git rm .github/workflows/setup-polish04.yml
+          git commit -m 'Einmal-Setup-Workflow entfernt'
+          git pull --rebase origin main
+          git push
+      - name: Veroeffentlichung starten
+        run: gh workflow run update.yml --ref main
