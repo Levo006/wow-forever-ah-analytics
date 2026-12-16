@@ -31,5 +31,10 @@ const api = vm.runInContext('StaticAPI', context);
   assert(!(await api.request('deals', {house})).deals.some(x=>x.item_id===1));
   assert((await api.request('item/85', {})).houses.length > 0);
   assert.equal((await api.request('item/8226', {})).houses.length, 0);
+  // Vergleich muss die Verdichtungsstufe (n) durchreichen, sonst trennt das Chart
+  // gemittelte Tages-/6-h-Zeilen fälschlich als Lücken.
+  const cmp = await api.request('compare', {items:'7753,1', house, range:'all'});
+  assert.equal(cmp.series.length, 2, 'compare series');
+  for (const s of cmp.series) assert(s.points.every((p) => 'n' in p), 'compare points carry n');
   console.log('Static search and offer-state regressions: OK');
 })().catch(e=>{console.error(e);process.exitCode=1;});
