@@ -82,6 +82,10 @@ button, input, select { font: inherit; color: inherit; }
 .market select.on { color: var(--text-primary); background: var(--surface-3); border-radius: 7px; }
 .quick { position: relative; }
 .quick input { width: 220px; }
+/* Seitensuche auf Item-Seiten: große Eingabe wie auf der Startseite */
+.psearch { position: relative; margin: 0 0 14px; }
+.psearch input { width: 100%; font-size: 16px; padding: 11px 14px; }
+.psearch .ac { left: 0; right: 0; width: 100%; }
 .iconbtn { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; width: 34px; height: 34px; cursor: pointer; }
 
 input[type=search], input[type=text], input[type=number], select {
