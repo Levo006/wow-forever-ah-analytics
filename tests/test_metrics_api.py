@@ -143,6 +143,10 @@ class ApiTest(unittest.TestCase):
         c = api.compare(self.con, {"items": "2770,2771,2772", "house": str(self.house), "range": "7d"})
         self.assertEqual(len(c["series"]), 3)
         self.assertAlmostEqual(c["correlation"][0][0], 1.0, places=6)
+        # Verdichtungsstufe (n) muss durchgereicht werden, sonst trennt das Chart
+        # gemittelte Tages-/6-h-Zeilen fälschlich als Lücken.
+        for s in c["series"]:
+            self.assertTrue(all("n" in p for p in s["points"]))
 
     def test_movers_and_deals(self):
         m = api.movers(self.con, {"house": str(self.house), "window": "24h"})
