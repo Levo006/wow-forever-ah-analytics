@@ -526,7 +526,7 @@ const StaticAPI = (() => {
       const pts = bucket(rows, num(params.max_points) || 400);
       const vals = rows.map((r) => [r.ts, r[metric]]);
       series.push({ item_id: id, name: f.item.name, quality: f.item.quality, icon: f.item.icon,
-        points: pts.map((p) => ({ ts: p.ts, v: p[metric] })), summary: (await itemHouses(f)).find((x) => x.house_id === h.id) || null,
+        points: pts.map((p) => ({ ts: p.ts, v: p[metric], n: p.n ?? null })), summary: (await itemHouses(f)).find((x) => x.house_id === h.id) || null,
         trend: trend(vals), volatility: volatility(vals), describe: describe(vals) });
     }
     return { house_id: h.id, metric, series, correlation: series.map((a) => series.map((b) => correlation(a.points, b.points))) };
