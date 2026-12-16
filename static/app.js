@@ -1039,7 +1039,7 @@ async function viewItem(r) {
     // Item ohne AH-Daten (z. B. nur aus Rezepten bekannt): Kopf + Herstellung/Verwendung
     const sh = houseById(state.house);
     const fk0 = (sh && (GROUP_KINDS.includes(sh.kind) ? sh.kind : sh.group)) || "allianz";
-    main.innerHTML = `<div class="ihead item-banner"><div class="who">${icon(it, true)}
+    main.innerHTML = `${itemPageSearch()}<div class="ihead item-banner"><div class="who">${icon(it, true)}
         <div style="min-width:0"><h1 class="q${it.quality ?? 1}">${esc(AHI18N.dispName(it))}</h1>
           <div class="en">${altName(it) ? esc(altName(it)) + " · " : ""}ID ${id} · <a href="${AHI18N.whUrl("item", id)}" target="_blank" rel="noopener">Wowhead ↗</a></div>
           ${it.class_name || it.item_level ? `<div class="chips mt">${it.class_name ? `<span class="pill">${esc([...new Set([AHI18N.trClass(it.class_name), AHI18N.trSubclass(it.subclass_name)].filter(Boolean))].join(" › "))}</span>` : ""}${it.item_level ? `<span class="pill">${t("Stufe")} ${it.item_level}</span>` : ""}</div>` : ""}</div></div></div>
@@ -1047,6 +1047,7 @@ async function viewItem(r) {
       ${originalItemPanel(it)}
       ${catalogNote(it)}
       <div class="folds">${fold("rec", t("Rezepte & Verwendung"), t("Lade Rezepte und Quests …"), true)}</div>`;
+    mountItemPageSearch();
     wireFolds({ rec: (el) => renderRecipes(el, id, fk0) });
     setRecipeSummary(id);
     return;
@@ -1122,6 +1123,7 @@ async function viewItem(r) {
   const overlay = p.cmp === "1";
 
   main.innerHTML = `
+    ${itemPageSearch()}
     <div class="crumbs"><a href="#/categories">${t("Kategorien")}</a> › <a href="${catHref()}">${esc(it.class_name ? AHI18N.trClass(it.class_name) : t("Ohne Metadaten"))}</a>${it.subclass_name ? ` › <a href="${catHref(`&subclass=${it.subclass_id}`)}">${esc(AHI18N.trSubclass(it.subclass_name))}</a>` : ""}</div>
     <div class="ihead item-banner">
       <div class="who">${icon(it, true)}
@@ -1176,6 +1178,7 @@ async function viewItem(r) {
   $("#ftabs").onclick = (e) => { const b = e.target.closest("button[data-k]"); if (b) { const g = groupId(b.dataset.k); if (g) setParams({ house: g }); } };
   $("#hcards").onclick = (e) => { const b = e.target.closest("button[data-h]"); if (b) setParams({ house: b.dataset.h }); };
   $("#cmpBtn").onclick = (e) => { toggleCompare(id); e.target.textContent = state.compare.includes(id) ? t("✓ Im Vergleich") : t("+ Vergleich"); };
+  mountItemPageSearch();
 
   const allTable = (el) => {
     const rows = info.houses.filter((h) => GROUP_KINDS.includes(h.kind) || h.kind === "haus")
@@ -1704,11 +1707,26 @@ function attachAutocomplete(input, box, house, onPick, opts = {}) {
     const a = e.target.closest("a[data-i]");
     if (a) { e.preventDefault(); pick(items[+a.dataset.i]); }
   });
-  document.addEventListener("click", (e) => { if (!box.contains(e.target) && e.target !== input) box.hidden = true; });
+  document.addEventListener("click", (e) => { if (!box.isConnected) return; if (!box.contains(e.target) && e.target !== input) box.hidden = true; });
   function reset() { box.hidden = true; input.value = ""; items = []; lastQ = ""; sel = -1; }
   function pick(it) { reset(); input.blur(); onPick(it); }
   function showAll() { const q = lastQ; reset(); go("/search", { q, house: house || state.house, sort: "relevance" }); }
 }
+
+/** Verdrahtet ein Suchformular (Eingabe + Trefferbox) mit Autocomplete und Volltextsuche. */
+function wireSearchBox(form, input, box) {
+  attachAutocomplete(input, box, null, (it) => (location.hash = `/item/${it.item_id}${it.house_id ? "?house=" + it.house_id : ""}`));
+  form.onsubmit = (e) => { e.preventDefault(); const q = input.value.trim(); if (q) { box.hidden = true; go("/search", { q, house: state.house }); } };
+}
+
+/** Große Suche oben auf Item-Seiten – dieselbe komfortable Eingabe wie auf der Startseite. */
+function itemPageSearch() {
+  return `<form class="psearch" role="search">
+    <input type="search" class="psinput" autocomplete="off" placeholder="${t("Item-Name (DE/EN) oder ID")}" aria-label="${t("Item suchen")}">
+    <div class="ac psac" hidden></div>
+  </form>`;
+}
+function mountItemPageSearch() { const f = $(".psearch"); if (f) wireSearchBox(f, f.querySelector(".psinput"), f.querySelector(".psac")); }
 
 // =================================================================== Start
 async function loadHouses() {
@@ -1813,8 +1831,7 @@ function initLang() {
   STATIC = await StaticAPI.detect();
   try { await loadHouses(); } catch (e) { main.innerHTML = `<div class="error">${t("Server nicht erreichbar:")} ${esc(e.message)}</div>`; return; }
   $("#market").addEventListener("click", (e) => { const b = e.target.closest("button[data-k]"); if (b) setHouse(groupId(b.dataset.k)); });
-  attachAutocomplete($("#quickInput"), $("#quickResults"), null, (it) => (location.hash = `/item/${it.item_id}${it.house_id ? "?house=" + it.house_id : ""}`));
-  $("#quickSearch").onsubmit = (e) => { e.preventDefault(); const q = $("#quickInput").value.trim(); if (q) { $("#quickResults").hidden = true; go("/search", { q, house: state.house }); } };
+  wireSearchBox($("#quickSearch"), $("#quickInput"), $("#quickResults"));
   window.addEventListener("hashchange", route);
   route();
   if (STATIC) watchVersion();
@@ -1840,4 +1857,3 @@ function watchVersion() {
   setInterval(check, 5 * 60 * 1000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
     }
-
