@@ -1647,8 +1647,18 @@ async function viewData() {
  * opts.pickFirstOnEnter: Enter ohne Auswahl übernimmt den ersten Treffer
  * (sonst wird das umgebende Formular normal abgeschickt).
  */
+const autocompleteClose = new WeakMap();
+document.addEventListener("click", (e) => {
+  for (const box of $$(".ac:not([hidden])")) autocompleteClose.get(box)?.(e.target);
+});
+
 function attachAutocomplete(input, box, house, onPick, opts = {}) {
-  let timer, items = [], total = 0, sel = -1, lastQ = "", seq = 0;
+  let timer, items = [], total = 0, sel = -1, lastQ = "", lastHouse = "", seq = 0;
+  const market = () => house || state.house;
+  const close = () => {
+    clearTimeout(timer); ++seq; sel = -1; box.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+  };
   const FOLD = { "ä": "a", "ö": "o", "ü": "u", "ß": "ss" };
   const fold = (t) => String(t || "").toLowerCase().replace(/[äöüß]/g, (c) => FOLD[c]);
   const hl = (name, q) => {
@@ -1660,55 +1670,64 @@ function attachAutocomplete(input, box, house, onPick, opts = {}) {
     return esc(name.slice(0, i)) + "<mark>" + esc(name.slice(i, i + q.length)) + "</mark>" + esc(name.slice(i + q.length));
   };
   const render = () => {
-    if (!lastQ) { box.hidden = true; return; }
+    if (!lastQ || lastHouse !== market()) { close(); return; }
     box.hidden = false;
+    input.setAttribute("aria-expanded", "true");
     if (!items.length) { box.innerHTML = `<div class="acempty">${tf("Keine Treffer für „{0}“", esc(lastQ))}</div>`; return; }
     box.innerHTML = items.map((it, i) => {
       const cat = [AHI18N.trClass(it.class_name), AHI18N.trSubclass(it.subclass_name)].filter(Boolean).map(esc).join(" › ");
-      const en = it.name_en && it.name_en !== it.name ? `<span class="acen">${hl(it.name_en, lastQ)}</span> · ` : "";
+      const name = AHI18N.dispName(it);
+      const alt = altName(it);
+      const alternate = alt ? `<span class="acen">${hl(alt, lastQ)}</span> · ` : "";
       return `<a href="#/item/${it.item_id}${it.house_id ? "?house=" + it.house_id : ""}" data-i="${i}" class="acrow ${i === sel ? "sel" : ""}">
         ${icon(it, "md")}
-        <span class="acmain"><span class="acname q${it.quality ?? 1}">${hl(it.name, lastQ)}</span>
-          <span class="acsub">${en}${(it.aliases || []).length ? esc(it.aliases.join(", ")) + " (" + t("Suchalias") + ") · " : ""}${it.translation_missing && AHI18N.get() === "de" ? "DE-Name fehlt · " : ""}${cat || t("Kategorie unbekannt")} · ID ${it.item_id}</span></span>
+        <span class="acmain"><span class="acname q${it.quality ?? 1}">${hl(name, lastQ)}</span>
+          <span class="acsub">${alternate}${(it.aliases || []).length ? esc(it.aliases.join(", ")) + " (" + t("Suchalias") + ") · " : ""}${it.translation_missing && AHI18N.get() === "de" ? "DE-Name fehlt · " : ""}${cat || t("Kategorie unbekannt")} · ID ${it.item_id}</span></span>
         <span class="acprice">${it.no_ah ? `<span class="acsub">${esc(listingNote(it))}</span>` : `${money(it.last_min)}<span class="acsub">${it.is_current ? t("letzter Snapshot") : t("historisch")}</span>`}</span></a>`;
     }).join("") + (opts.showAll !== false && total > items.length
       ? `<a href="#" data-all class="acall ${sel === items.length ? "sel" : ""}">${tf("Alle {0} Treffer anzeigen ›", num(total))}</a>` : "");
   };
   const query = (q) => {
-    const my = ++seq;
-    return api("search", { q, house: house || state.house, page_size: 8, sort: "relevance" }).then((r) => {
-      if (my !== seq) return;
-      items = r.items; total = r.total; sel = -1; lastQ = q; render();
+    const my = ++seq, selectedHouse = market();
+    return api("search", { q, house: selectedHouse, page_size: 8, sort: "relevance" }).then((r) => {
+      if (my !== seq || !input.isConnected || document.activeElement !== input || q !== input.value.trim() || selectedHouse !== market()) return;
+      items = r.items; total = r.total; sel = -1; lastQ = q; lastHouse = selectedHouse; render();
     }).catch(() => { /* abgebrochen */ });
   };
   input.setAttribute("role", "combobox");
   input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-expanded", "false");
   input.addEventListener("input", () => {
-    clearTimeout(timer);
+    close(); lastQ = ""; items = []; total = 0;
     const q = input.value.trim();
-    if (!q) { lastQ = ""; items = []; render(); return; }
-    timer = setTimeout(() => query(q), 120);
+    if (q) timer = setTimeout(() => query(q), 120);
   });
-  input.addEventListener("focus", () => { if (lastQ && input.value.trim() === lastQ) render(); });
+  input.addEventListener("focus", () => {
+    const q = input.value.trim();
+    if (!q) return;
+    if (q === lastQ && lastHouse === market()) render();
+    else query(q);
+  });
   input.addEventListener("keydown", (e) => {
     const max = items.length + (total > items.length && opts.showAll !== false ? 1 : 0) - 1;
     if (e.key === "ArrowDown" && !box.hidden) { sel = Math.min(max, sel + 1); render(); e.preventDefault(); }
     else if (e.key === "ArrowUp" && !box.hidden) { sel = Math.max(-1, sel - 1); render(); e.preventDefault(); }
     else if (e.key === "Enter") {
-      if (sel >= 0 && sel < items.length) { e.preventDefault(); pick(items[sel]); }
-      else if (sel === items.length && items.length) { e.preventDefault(); showAll(); }
-      else if (opts.pickFirstOnEnter && items.length) { e.preventDefault(); pick(items[0]); }
-      else box.hidden = true;
-    } else if (e.key === "Escape") { box.hidden = true; sel = -1; }
+      if (!box.hidden && lastHouse === market() && sel >= 0 && sel < items.length) { e.preventDefault(); pick(items[sel]); }
+      else if (!box.hidden && lastHouse === market() && sel === items.length && items.length) { e.preventDefault(); showAll(); }
+      else if (!box.hidden && lastHouse === market() && opts.pickFirstOnEnter && items.length) { e.preventDefault(); pick(items[0]); }
+      else close();
+    } else if (e.key === "Escape") close();
   });
   box.addEventListener("mousedown", (e) => e.preventDefault()); // Fokus im Feld halten
   box.addEventListener("click", (e) => {
+    if (lastHouse !== market()) { e.preventDefault(); close(); return; }
     if (e.target.closest("a[data-all]")) { e.preventDefault(); showAll(); return; }
     const a = e.target.closest("a[data-i]");
     if (a) { e.preventDefault(); pick(items[+a.dataset.i]); }
   });
-  document.addEventListener("click", (e) => { if (!box.isConnected) return; if (!box.contains(e.target) && e.target !== input) box.hidden = true; });
-  function reset() { box.hidden = true; input.value = ""; items = []; lastQ = ""; sel = -1; }
+  autocompleteClose.set(box, (target) => { if (!box.contains(target) && target !== input) close(); });
+  function reset() { close(); input.value = ""; items = []; total = 0; lastQ = ""; }
   function pick(it) { reset(); input.blur(); onPick(it); }
   function showAll() { const q = lastQ; reset(); go("/search", { q, house: house || state.house, sort: "relevance" }); }
 }
