@@ -635,7 +635,7 @@ def compare(con, params):
             "name": (meta["name"] if meta and meta["name"] else f"Item #{iid}"),
             "quality": meta["quality"] if meta else None,
             "icon": meta["icon"] if meta else None,
-            "points": [{"ts": p["ts"], "v": p.get(metric)} for p in pts],
+            "points": [{"ts": p["ts"], "v": p.get(metric), "n": p.get("n")} for p in pts],
             "summary": _item_row(summ) if summ else None,
             "trend": metrics.trend(vals),
             "volatility": metrics.volatility(vals),
