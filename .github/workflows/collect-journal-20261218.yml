@@ -1,0 +1,74 @@
+name: Collect one isolated auction-market observation (2026-12-18)
+on:
+  push:
+    branches: [recovery/collect-journal-20261218]
+    paths: [.github/workflows/collect-journal-20261218.yml]
+permissions:
+  contents: read
+jobs:
+  collect:
+    if: github.repository == 'Levo006/wow-forever-ah-analytics' && github.ref == 'refs/heads/recovery/collect-journal-20261218'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 26ac70bb51917c8c9285da451a710bb3149ac1ac
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Collect once into an empty, isolated SQLite journal
+        env:
+          BLIZZARD_CLIENT_ID: ${{ secrets.BLIZZARD_CLIENT_ID }}
+          BLIZZARD_CLIENT_SECRET: ${{ secrets.BLIZZARD_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          test -n "$BLIZZARD_CLIENT_ID" && test -n "$BLIZZARD_CLIENT_SECRET"
+          test ! -e "$RUNNER_TEMP/isolated-auction-journal.sqlite"
+          python run.py --db "$RUNNER_TEMP/isolated-auction-journal.sqlite" collect --no-metadata
+      - name: Validate and export only new complete house snapshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import gzip, hashlib, json, os, sqlite3
+          from pathlib import Path
+          expected={110,111,113,114,116,117,119,120,121,123,124,125}
+          cutoff=1797602520
+          path=Path(os.environ['RUNNER_TEMP'])/'isolated-auction-journal.sqlite'
+          con=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
+          con.row_factory=sqlite3.Row
+          assert con.execute('pragma quick_check').fetchall()[0][0]=='ok'
+          r=con.execute('select status,manifest from market_runs order by id desc limit 1').fetchone()
+          assert r is not None and r['status'] in ('complete','partial')
+          run=json.loads(r['manifest']); assert run['region']=='eu'
+          root=Path(os.environ['RUNNER_TEMP'])/'verified-journal-output'; root.mkdir()
+          rows=con.execute('select s.*,h.ext_id,h.ruleset,h.faction,h.region from snapshots s join houses h on h.id=s.house_id order by h.ext_id').fetchall()
+          saved={}
+          for sr in rows:
+              s=dict(sr); hid=int(s['ext_id'].removeprefix('eu-'))
+              assert s['region']=='eu' and hid in expected and hid not in saved
+              if s['complete']!=1 or s['ts']<=cutoff: continue
+              assert s['payload_hash'] and 0 < s['source_min_ts'] <= s['source_max_ts'] and s['source_max_ts']//60*60==s['ts']
+              assert any(str(g['key'])==str(hid) and g['complete'] and g['ts']==s['ts'] for g in run['groups'])
+              prices=[dict(x) for x in con.execute('select * from prices where house_id=? and ts=? order by item_id',(s['house_id'],s['ts']))]
+              ladders={int(x[0]):json.loads(x[1]) for x in con.execute('select item_id,data from ladders where snapshot_id=?',(s['id'],))}
+              assert len(prices)==s['item_count']>0 and set(ladders)=={x['item_id'] for x in prices}
+              assert sum(x['auctions'] for x in prices)==s['auction_count']
+              p=root/f'house-{hid}.json.gz'
+              with gzip.open(p,'wt',encoding='utf8') as f: json.dump({'source_house':hid,'snapshot':s,'prices':prices,'ladders':ladders},f,separators=(',',':'))
+              saved[hid]={'file':p.name,'price_rows':len(prices),'source_ts':s['ts'],'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}
+          assert saved, 'No safely verified new market snapshot'
+          safe_endpoints=[{k:v for k,v in e.items() if k in ('house','endpoint','status','http_status','source_ts','sha256','auction_count','listing_count','item_count')} for e in run['endpoints']]
+          report={'source':'Battle.net WoW Forever EU','github_run_id':os.environ['GITHUB_RUN_ID'],'market_run_status':r['status'],'started_at':run['started_at'],'finished_at':run['finished_at'],'expected_market_houses':sorted(expected),'missing_market_houses':sorted(expected-set(saved)),'saved':saved,'endpoints':safe_endpoints}
+          (root/'journal-manifest.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps({k:v for k,v in report.items() if k!='endpoints'}))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ah-isolated-market-journal-20261218
+          path: ${{ runner.temp }}/verified-journal-output/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
