@@ -1,0 +1,58 @@
+name: Preserve auction-house Pages exports (2026-12-18)
+on:
+  push:
+    branches: [recovery/preserve-pages-20261218]
+    paths: [.github/workflows/preserve-pages-20261218.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  preserve:
+    if: github.repository == 'Levo006/wow-forever-ah-analytics' && github.ref == 'refs/heads/recovery/preserve-pages-20261218'
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download unexpired Pages archives from the incident window
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p preserved
+          gh api --paginate --slurp "repos/$GH_REPO/actions/artifacts?name=github-pages&per_page=100" > pages.json
+          jq '[.[].artifacts[] | select(.name=="github-pages" and .created_at >= "2026-12-17T00:02:00Z" and .created_at <= "2026-12-18T14:59:00Z") | {id,run:.workflow_run.id,created_at,expires_at,digest,expired}]|sort_by(.expires_at)' pages.json > preserved/source.json
+          jq -r '.[]|select(.expired|not)|[.id,.run,(.digest//"-")]|@tsv' preserved/source.json > eligible.tsv
+          export GH_REPO
+          retrieve() {
+            local id="$1" run="$2" digest="$3" tmp actual dest
+            [[ "$id" =~ ^[0-9]+$ && "$run" =~ ^[0-9]+$ ]] || return 2
+            dest="preserved/pages-${run}-${id}.zip"
+            tmp="$dest.part"
+            if ! gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$tmp"; then
+              rm -f "$tmp"
+              printf '%s\t%s\t%s\n' "$id" "$run" 'download_failed' > "preserved/result-$id.tsv"
+              return 0
+            fi
+            actual=$(sha256sum "$tmp" | cut -d' ' -f1)
+            if [[ "$digest" != "sha256:$actual" ]] || ! unzip -tqq "$tmp"; then
+              rm -f "$tmp"
+              printf '%s\t%s\t%s\t%s\n' "$id" "$run" 'integrity_failed' "$actual" > "preserved/result-$id.tsv"
+              return 0
+            fi
+            mv "$tmp" "$dest"
+            printf '%s\t%s\t%s\t%s\n' "$id" "$run" 'saved' "$actual" > "preserved/result-$id.tsv"
+          }
+          export -f retrieve
+          xargs -r -n 3 -P 4 bash -c 'retrieve "$@"' _ < eligible.tsv
+          find preserved -maxdepth 1 -type f -name '*.zip' -printf '%f\n' | sort > preserved/saved.txt
+          cat preserved/saved.txt
+          test -s preserved/saved.txt
+      - name: Preserve the verified ZIPs without repacking their contents
+        uses: actions/upload-artifact@v4
+        with:
+          name: ah-pages-20261218-recovery-inputs
+          path: preserved/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
