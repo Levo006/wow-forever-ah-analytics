@@ -89,45 +89,9 @@ jobs:
       - name: Regressionstests
         run: python -m unittest discover -s tests -v
 
-      - name: Datenbank laden
+      - name: Verifizierten Datenbankstand laden
         id: restore
-        run: |
-          mkdir -p data
-          set -euo pipefail
-          downloaded=false
-          for attempt in 1 2 3; do
-            if gh release download datenbank --pattern ah.sqlite.gz --dir data --clobber; then
-              downloaded=true
-              break
-            fi
-            sleep $((attempt * 5))
-          done
-          if [ "$downloaded" != true ]; then
-            echo "::error::Datenbank nicht sicher geladen. Kein Seed-Fallback; Abbruch schützt die Historie."
-            exit 1
-          fi
-          gzip -t data/ah.sqlite.gz
-          gunzip -f data/ah.sqlite.gz
-          python - <<'PY'
-          import sqlite3
-          c = sqlite3.connect('file:data/ah.sqlite?mode=ro', uri=True)
-          assert c.execute('PRAGMA quick_check').fetchone()[0] == 'ok', 'Datenbank beschädigt'
-          assert c.execute('SELECT COUNT(*) FROM snapshots').fetchone()[0] > 0, 'Leere Historie'
-          c.close()
-          PY
-          # Unveränderte Eingangsdatei als versionierte Sicherung vor jeder Mutation.
-          backup="ah-safety-${{ github.run_id }}"
-          gzip -6 -c data/ah.sqlite > ah.sqlite.gz
-          gh release create "$backup" ah.sqlite.gz --prerelease --title "$backup" --notes "AH-SAFETY-V1: Geprüfter Eingangsstand vor Import. Automatische Aufbewahrung: die letzten 12 Sicherungen."
-          python run.py info
-
-      - name: Ältere eigene Sicherungen begrenzen (12 Stände behalten)
-        continue-on-error: true
-        run: |
-          gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select((.tag_name | test("^ah-safety-[0-9]+$")) and (.body | startswith("AH-SAFETY-V1:")))] | sort_by(.created_at) | reverse | .[12:][] | .tag_name' > /tmp/old-backups.txt
-          while IFS= read -r tag; do
-            gh release delete "$tag" --yes --cleanup-tag
-          done < /tmp/old-backups.txt
+        run: python scripts/checkpoint_db.py restore --db data/ah.sqlite
 
       - name: Buildfixierten Forever-Itemstamm prüfen
         run: python run.py catalog
@@ -149,19 +113,9 @@ jobs:
       - name: Verdichten
         run: python run.py compact --vacuum
 
-      - name: Datenbank sichern
-        if: ${{ !cancelled() && steps.restore.outcome == 'success' && steps.collect.outcome != 'skipped' }}
-        run: |
-          python -c "import sqlite3; c = sqlite3.connect('data/ah.sqlite'); c.execute('PRAGMA wal_checkpoint(TRUNCATE)'); c.close()"
-          python - <<'PYCODE'
-          import sqlite3
-          c=sqlite3.connect('data/ah.sqlite')
-          assert c.execute('PRAGMA quick_check').fetchone()[0]=='ok', 'Sicherung wegen Integritätsfehler verweigert'
-          assert c.execute('SELECT COUNT(*) FROM snapshots').fetchone()[0]>0, 'Leere Historie'
-          PYCODE
-          gzip -6 -c data/ah.sqlite > ah.sqlite.gz
-          ls -la ah.sqlite.gz
-          gh release upload datenbank ah.sqlite.gz --clobber
+      - name: Datenbank unveränderlich sichern
+        if: ${{ success() && steps.restore.outcome == 'success' && steps.collect.outcome != 'skipped' }}
+        run: python scripts/checkpoint_db.py publish --db data/ah.sqlite --tag "ah-db-v2-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-market"
 
       # News-Feeds (Wowhead Forever, Blue Tracker): fehlertolerant – bei Fehlern bleibt
       # der bisherige Bestand in der Datenbank und wird weiter ausgeliefert.
@@ -211,12 +165,13 @@ jobs:
         timeout-minutes: 8
         run: python run.py en-details --limit 3000
 
-      - name: Metadatenstand zusätzlich sichern
-        if: ${{ !cancelled() && steps.restore.outcome == 'success' && steps.collect.outcome != 'skipped' }}
-        run: |
-          python -c "import sqlite3; c=sqlite3.connect('data/ah.sqlite'); assert c.execute('PRAGMA quick_check').fetchone()[0]=='ok'; c.execute('PRAGMA wal_checkpoint(TRUNCATE)'); c.close()"
-          gzip -6 -c data/ah.sqlite > ah.sqlite.gz
-          gh release upload datenbank ah.sqlite.gz --clobber
+      - name: Metadatenstand separat sichern
+        if: ${{ success() && steps.restore.outcome == 'success' && steps.collect.outcome != 'skipped' }}
+        run: python scripts/checkpoint_db.py publish --db data/ah.sqlite --tag "ah-db-v2-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-metadata"
+
+      - name: Nur neue verifizierte Rotationsstände begrenzen
+        if: ${{ success() && steps.restore.outcome == 'success' && steps.collect.outcome != 'skipped' }}
+        run: python scripts/checkpoint_db.py prune --apply-retention
 
       - name: Abruffehler im Workflow sichtbar halten
         if: ${{ !cancelled() && steps.collect.outcome == 'failure' }}
