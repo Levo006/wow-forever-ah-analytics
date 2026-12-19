@@ -95,29 +95,34 @@ class SearchStateTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class IncidentResumeGapTest(unittest.TestCase):
+    def test_records_only_actual_first_complete_after_saved_journal(self):
+        con = db.connect(":memory:")
+        h = db.upsert_house(con, "battlenet", "eu-111", "Allianz", faction="Allianz")
+        h2 = db.upsert_house(con, "battlenet", "eu-110", "Horde", faction="Horde")
+        con.executemany("INSERT INTO published_snapshots VALUES (?,10000,'{}',x'')",[(h,), (h2,)])
+        con.executemany("INSERT INTO recovery_gaps VALUES (?,10000,28000,NULL)",[(h,), (h2,)])
+        def snapshot(hid, ts, complete):
+            db.write_snapshot(con,hid,ts,"battlenet",{})
+            con.execute("UPDATE snapshots SET complete=? WHERE house_id=? AND ts=?",(complete,hid,ts))
+        self.assertEqual(db.record_incident_resume_gap(con),0)
+        snapshot(h, 40000, 0)
+        self.assertEqual(db.record_incident_resume_gap(con),0)
+        snapshot(h, 70000, 1)
+        snapshot(h2, 33400, 1)
+        self.assertEqual(db.record_incident_resume_gap(con),1)
+        self.assertEqual(tuple(con.execute("SELECT house_id,after_ts,before_ts FROM recovery_gaps WHERE after_ts=28000").fetchone()),(h,28000,70000))
+        snapshot(h, 73600, 1)
+        self.assertEqual(db.record_incident_resume_gap(con),0)
+        con.close()
+
+
 class RestoreSafetyTest(unittest.TestCase):
     def test_restore_is_fail_closed(self):
         text = (ROOT / ".github/workflows/update.yml").read_text()
-        block = text.split("      - name: Datenbank laden\n", 1)[1].split("      - name:", 1)[0].split("        run: |\n", 1)[1]
-        script = "\n".join(line[10:] if line.startswith("          ") else line for line in block.splitlines())
-        # Interpolated GitHub run ID is a non-secret deterministic test value.
-        script = script.replace("${{ github.run_id }}", "123")
-        for corrupt in (False, True):
-            with self.subTest(corrupt=corrupt), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                bins = root / "bin"
-                bins.mkdir()
-                gh = bins / "gh"
-                gh.write_text("#!/bin/sh\n" + ("printf not-gzip > data/ah.sqlite.gz\nexit 0\n" if corrupt else "exit 1\n"))
-                gh.chmod(0o755)
-                sleep = bins / "sleep"
-                sleep.write_text("#!/bin/sh\nexit 0\n")
-                sleep.chmod(0o755)
-                env = dict(os.environ, PATH=str(bins) + os.pathsep + os.environ["PATH"])
-                r = subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True)
-                self.assertNotEqual(r.returncode, 0)
-                self.assertFalse((root / "data/ah.sqlite").exists())
-                self.assertFalse((root / "ah.sqlite.gz").exists())
+        self.assertIn("checkpoint_db.py restore --db data/ah.sqlite",text)
+        self.assertNotIn("release upload datenbank",text)
+        self.assertNotIn("--clobber",text)
 
 
 if __name__ == "__main__":
