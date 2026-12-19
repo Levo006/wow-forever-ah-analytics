@@ -5,6 +5,14 @@
 (function () {
   "use strict";
   const STR = {
+ "Originaler veröffentlichter Snapshot (Archiv)": "Original published snapshot (archive)",
+ "Früher veröffentlichte Preisreihe": "Previously published price history",
+ "Originaler veröffentlichter Stand vom {0}. Archivansicht, keine aktuellen Preise und keine vollständigen Auktions-Snapshots.": "Original published data as of {0}. Archive view, not live prices or full auction snapshots.",
+ "Für diesen Markt gibt es in der archivierten Ansicht keine Reihe.": "No archived series for this market.",
+ "Zur aktuellen Item-Seite": "Back to the current item page",
+ "Kein passender 24-h-Vorwert": "No suitable 24-hour baseline",
+ "Historienlücke zwischen den Messungen vom {0} und {1}.": "History gap between the observations at {0} and {1}.",
+ "Kein passender Vorwert für diesen Snapshot. Preisänderungen werden nicht angezeigt.": "No suitable prior observation for this snapshot. Price changes are not shown.",
  "{0} gelehrte Rezepte": "{0} taught recipes",
  "Zutat in {0} Rezepten": "Ingredient in {0} recipes",
  "Herkunft & Details": "Sources & details",

@@ -51,13 +51,28 @@ const StaticAPI = (() => {
     if (!h) throw new HttpError(m.houses.length ? T("Auktionshaus unbekannt") + ` ${id}` : T("Keine Daten vorhanden."));
     return h;
   }
+  function rangeHasGap(h, span) {
+    return h.history_gaps?.some(g => h.last_ts > g.after && (!span || h.last_ts-span < g.before)) ?? false;
+  }
+  function incidentSummary(r, h) {
+    const masked = { ...r };
+    for (const [days, fields] of [[7,["avg7_min","avg7_median","avg7_qty","cv7_min","liq_presence","liq_events","liq_vanish","liq_units","liq_rate","liq_score","liq_ts"]], [30,["avg30_min","avg30_median","low30_min","high30_min"]]]) {
+      if (rangeHasGap(h, days * DAY)) for (const key of fields) masked[key] = null;
+    }
+    if (h.history_gaps?.length) for (const [span, suffix] of [[DAY,"24"],[7*DAY,"7d"]]) {
+      const stamp = r[`prev${suffix}_ts`];
+      if (!stamp || Math.abs(stamp-(h.last_ts-span))>5400 || h.history_gaps.some(g => stamp>g.after && stamp<g.before))
+        for (const key of [`prev${suffix}_ts`,`prev${suffix}_min`,`prev${suffix}_median`,`chg${suffix}_min`,`chg${suffix}_median`]) masked[key] = null;
+    }
+    return masked;
+  }
   async function summary(hid) {
     const h = await house(hid);
     const s = await load(`data/house/${h.id}/summary.json`);
     if (!s._rows) {
       s._rows = toRows(s).map((r) => {
         const current = r.last_ts === h.last_ts;
-        return { ...r, name: r.name ?? r.name_en ?? `Item #${r.item_id}`, house_id: h.id, house_name: h.name,
+        return { ...incidentSummary(r,h), name: r.name ?? r.name_en ?? `Item #${r.item_id}`, house_id: h.id, house_name: h.name,
           region: h.region, faction: h.faction, granularity: h.granularity,
           is_current: current, current_quantity: current ? r.last_qty : (r.market_complete ? 0 : null),
           availability: current ? "observed" : r.market_complete ? "not_observed" : "unknown",
@@ -416,7 +431,7 @@ const StaticAPI = (() => {
       const raw = Array.isArray(f.houses) ? f.houses : toRows(f.houses);
       f._houses = raw.map((r) => {
         const h = m.houses.find((x) => x.id === r.house_id) || {};
-        return { ...r, item_id: f.item.id, name: f.item.name, name_en: f.item.name_en, quality: f.item.quality, icon: f.item.icon,
+        return { ...incidentSummary(r,h), item_id: f.item.id, name: f.item.name, name_en: f.item.name_en, quality: f.item.quality, icon: f.item.icon,
           house_name: h.name, region: h.region, faction: h.faction, granularity: h.granularity,
           kind: h.kind, label: h.label, short: h.short, verbund: h.verbund, group: h.group, ruleset_key: h.ruleset_key, ruleset_label: h.ruleset_label, ruleset_label_en: h.ruleset_label_en, faction: h.faction };
       });
@@ -451,7 +466,9 @@ const StaticAPI = (() => {
       if (!m) throw e;
       return onlyRecipe();
     }
-    return { item: f.item, houses: await itemHouses(f), liquidity: f.liquidity || {} };
+    const all = (await meta()).houses;
+    const liquid = Object.fromEntries(Object.entries(f.liquidity || {}).filter(([id]) => !rangeHasGap(all.find(h=>String(h.id)===id) || {}, 7*DAY)));
+    return { item: f.item, houses: await itemHouses(f), liquidity: liquid, published_history_archive: !!f.published_history_archive };
   }
   async function history(id, params) {
     const h = await house(params.house);
@@ -466,8 +483,9 @@ const StaticAPI = (() => {
     let metric = params.metric || "min";
     if (metric !== "min" && !rows.some((r) => r[metric])) metric = "min";
     const series = rows.map((r) => [r.ts, r[metric]]);
-    return { describe: describe(series), volatility: volatility(series), trend: trend(series), outliers: outliers(series),
-      seasonality: seasonality(series), quantity: describe(rows.map((r) => [r.ts, r.quantity])), metric, points: series.length };
+    const incomplete = rangeHasGap(h,RANGES[params.range]);
+    return { describe: incomplete ? {} : describe(series), volatility: incomplete ? {} : volatility(series), trend: incomplete ? {} : trend(series), outliers: incomplete ? [] : outliers(series),
+      seasonality: incomplete ? {} : seasonality(series), quantity: describe(rows.map((r) => [r.ts, r.quantity])), metric, points: series.length };
   }
   async function itemSnapshots(id, params) {
     const h = await house(params.house);
@@ -475,7 +493,7 @@ const StaticAPI = (() => {
     const rows = (await historyRows(f, h, "all")).slice();
     const snaps = await snapshots(h.id);
     const lad = new Map(snaps.map((s) => [s.ts, s.has_ladder && s.file]));
-    const out = rows.map((r, i) => ({ ...r, prev_min: i ? rows[i - 1].min : null, has_ladder: lad.get(r.ts) ? 1 : 0, daily: !!r.aggregated, merged: !!r.aggregated || (r.n || 1) > 1 }))
+    const out = rows.map((r, i) => ({ ...r, prev_min: i && !h.history_gaps?.some(g => rows[i - 1].ts < g.before && r.ts > g.after) ? rows[i - 1].min : null, has_ladder: lad.get(r.ts) ? 1 : 0, daily: !!r.aggregated, merged: !!r.aggregated || (r.n || 1) > 1 }))
       .map((r) => ({ ...r, chg_min: r.prev_min ? (r.min / r.prev_min - 1) * 100 : null })).reverse();
     const pg = page(out, params);
     return { total: pg.total, page: pg.page, page_size: pg.page_size, rows: pg.slice };
@@ -518,6 +536,7 @@ const StaticAPI = (() => {
     if (!list.length) throw new HttpError(T("Parameter items fehlt"));
     const h = await house(params.house);
     const metric = params.metric || "min";
+    const incomplete = rangeHasGap(h,RANGES[params.range||"7d"]);
     const series = [];
     for (const id of list) {
       let f;
@@ -527,9 +546,9 @@ const StaticAPI = (() => {
       const vals = rows.map((r) => [r.ts, r[metric]]);
       series.push({ item_id: id, name: f.item.name, quality: f.item.quality, icon: f.item.icon,
         points: pts.map((p) => ({ ts: p.ts, v: p[metric], n: p.n ?? null })), summary: (await itemHouses(f)).find((x) => x.house_id === h.id) || null,
-        trend: trend(vals), volatility: volatility(vals), describe: describe(vals) });
+        trend: incomplete ? {} : trend(vals), volatility: incomplete ? {} : volatility(vals), describe: incomplete ? {} : describe(vals) });
     }
-    return { house_id: h.id, metric, series, correlation: series.map((a) => series.map((b) => correlation(a.points, b.points))) };
+    return { house_id: h.id, metric, series, correlation: series.map((a) => series.map((b) => incomplete ? null : correlation(a.points, b.points))) };
   }
   async function status() {
     const m = await meta();
@@ -544,6 +563,7 @@ const StaticAPI = (() => {
     [/^classes$/, (m, p) => classes(p)],
     [/^search$/, (m, p) => search(p)],
     [/^item\/(\d+)$/, (m) => item(+m[1])],
+    [/^published-history\/(\d+)$/, (m) => load(`data/published-history/${+m[1]}.json`)],
     [/^item\/(\d+)\/history$/, (m, p) => history(+m[1], p)],
     [/^item\/(\d+)\/analysis$/, (m, p) => analysis(+m[1], p)],
     [/^item\/(\d+)\/snapshots$/, (m, p) => itemSnapshots(+m[1], p)],
