@@ -140,7 +140,7 @@ function setParams(patch, replace = true) {
 
 const routes = {
   "": viewDashboard, search: viewSearch, categories: viewCategories, item: viewItem,
-  snapshot: viewSnapshot, compare: viewCompare, watchlist: viewWatchlist, liquidity: viewLiquidity, data: viewData,
+  snapshot: viewSnapshot, published: viewPublishedHistory, compare: viewCompare, watchlist: viewWatchlist, liquidity: viewLiquidity, data: viewData,
 };
 // Alte Lesezeichen: Top-Movers und Deals sind in der Übersicht aufgegangen.
 const REDIRECTS = { movers: "/", deals: "/" };
@@ -244,7 +244,9 @@ function timeLineChart(canvas, datasets, { yFmt = moneyText, span = 7 * 86400, o
     },
   });
 }
-function line(label, data, colorVar, extra = {}) {
+function marketGaps(houseId) { return houseById(houseId)?.history_gaps || []; }
+function gapLabel(g) { return tf("Historienlücke zwischen den Messungen vom {0} und {1}.", dt(g.after), dt(g.before)); }
+function line(label, data, colorVar, { gapHouse, ...extra } = {}) {
   const c = css(colorVar);
   const gaps = [];
   const steps = data.slice(1).map((p,i)=>p.x-data[i].x).filter(x=>x>0).sort((a,b)=>a-b);
@@ -254,11 +256,13 @@ function line(label, data, colorVar, extra = {}) {
   const coarse = (r) => (r.n ?? 1) > 1;
   for (const p of data) {
     const prev = gaps[gaps.length-1];
-    if (prev && p.x-prev.x > (coarse(prev) || coarse(p) ? 3*86400 : Math.max(3*3600,typical*2.5))) gaps.push({x:prev.x+1,y:null});
+    const incidentGap = prev && marketGaps(gapHouse).some(g => prev.x < g.before && p.x > g.after);
+    if (prev && (incidentGap || p.x-prev.x > (coarse(prev) || coarse(p) ? 3*86400 : Math.max(3*3600,typical*2.5)))) gaps.push({x:prev.x+1,y:null});
     gaps.push(p);
   }
   data = gaps;
-  return { label, data, borderColor: c, backgroundColor: c, borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: 0.15, spanGaps: false, ...extra };
+  const radius = marketGaps(gapHouse).length ? data.map((p,i) => p.y != null && data[i-1]?.y == null && data[i+1]?.y == null ? 3 : 0) : 0;
+  return { label, data, borderColor: c, backgroundColor: c, borderWidth: 2, pointRadius: radius, pointHoverRadius: 4, tension: 0.15, spanGaps: false, ...extra };
 }
 function divergingBars(canvas, labels, values, title) {
   const pos = css("--div-pos"), neg = css("--div-neg");
@@ -489,7 +493,7 @@ async function viewDashboard(r) {
   const s = d.market_series;
   const drawChart = () => {
     if (s.length > 1) {
-      timeLineChart($("#mkt"), [line(t("Marktwert"), s.map((p) => ({ x: p.ts, y: p.total_value })), "--s1", { fill: false })],
+      timeLineChart($("#mkt"), [line(t("Marktwert"), s.map((p) => ({ x: p.ts, y: p.total_value })), "--s1", { fill: false, gapHouse: house })],
         { span: s[s.length - 1].ts - s[0].ts, yFmt: moneyText, minY: 0 });
     } else $("#mkt").parentElement.innerHTML = `<div class="empty">${t("Zu wenige Snapshots für einen Verlauf.")}</div>`;
   };
@@ -1088,7 +1092,7 @@ async function viewItem(r) {
     return `<button type="button" class="ftab ${f.k} ${f.k === fk ? "on" : ""}" data-k="${f.k}" role="tab" aria-selected="${f.k === fk}">
       <span class="fn"><span><span class="fac ${f.fac}"></span>${facName(f)}</span><small>${facSub(f)}</small></span>
       <span class="fp">${g ? listingPrice(g) : `<span class="muted missing-price">${t("kein Preis<br>beobachtet")}</span>`}</span>
-      ${g ? `<span class="fd">${g.is_current ? pct(g.chg24_min) : t("historisch")}</span>` : ""}</button>`;
+      ${g ? `<span class="fd">${g.is_current ? (g.chg24_min == null ? `<span title="${t("Kein passender 24-h-Vorwert")}">–</span>` : `24 h ${pct(g.chg24_min)}`) : t("historisch")}</span>` : ""}</button>`;
   }).join("");
 
   // Karten: Gesamt + Regelsätze
@@ -1141,6 +1145,7 @@ async function viewItem(r) {
       <a class="btn" href="#item-recipes" id="recipeJump">${t("Rezepte & Verwendung")} ↓</a>
     </section>
     ${originalItemPanel(it)}
+    ${info.published_history_archive ? `<p class="muted small"><a href="#/published/${id}?house=${hid || state.house}">${t("Früher veröffentlichte Preisreihe")} ›</a></p>` : ""}
     <div class="ftabs" role="tablist" id="ftabs">${tabs}</div>
     <div class="hcards" id="hcards">${cards}</div>
     ${house ? `<div class="item-market-note muted small">${house.market_complete ? t("Vollständiger Snapshot") : t("Teilstand / Vollständigkeit nicht belegt")} · ${t("Günstigstes beobachtetes Angebot:")} ${house.last_lowest==null ? t("nicht gesondert gespeichert") : money(house.last_lowest)}${house.last_ts < Date.now()/1000-10800 ? " · " + t("veraltet") : ""}</div><details class="card item-quality"><summary>${t("Preisbegriffe & Datenqualität")}</summary>${catalogNote(it)}<p>${priceMethod}</p><p>${t("Ältere Reihenpunkte sind teils Mittelwerte. Ein Tief der Referenzreihe ist kein garantiertes Angebotstief. Angebotene Menge ist weder Absatz noch Liquidität.")}</p></details>` : ""}
@@ -1232,11 +1237,11 @@ async function viewItem(r) {
     const members = allSingles.map((h) => rowOf(h.id)).filter(Boolean);
     const series = await Promise.all(members.map((m) => api(`item/${id}/history`, { house: m.house_id, range: p.range, max_points: 400 })));
     members.forEach((m, i) => ds.push(line(GROUP_KINDS.includes(m.kind) ? `${facName(fac)} ${t("gesamt")}` : ruleName(m),
-      series[i].points.map((x) => ({ x: x.ts, y: x.min, ts: x.ts, n: x.n ?? 1 })), SERIES[i], GROUP_KINDS.includes(m.kind) ? { borderWidth: 3 } : { borderWidth: 1.6 })));
+      series[i].points.map((x) => ({ x: x.ts, y: x.min, ts: x.ts, n: x.n ?? 1 })), SERIES[i], { borderWidth: GROUP_KINDS.includes(m.kind) ? 3 : 1.6, gapHouse: m.house_id })));
   } else {
     for (const [k, l, c] of [["min", t("Referenz"), "--s1"], ["lowest", t("Günstigstes Angebot"), "--s6"], ["median", t("Median"), "--s2"]]) {
       if (!shown.has(k) || !pts.some((x) => x[k] != null)) continue;
-      ds.push(line(l, pts.map((x) => ({ x: x.ts, y: x[k], ts: x.ts, n: x.n ?? 1 })), c));
+      ds.push(line(l, pts.map((x) => ({ x: x.ts, y: x[k], ts: x.ts, n: x.n ?? 1 })), c, { gapHouse: hid }));
     }
     if (p.out !== "0" && ana.outliers.length) {
       const lo = pts.length ? pts[0].ts : 0;
@@ -1246,6 +1251,8 @@ async function viewItem(r) {
     }
   }
   $("#pcnote").textContent = overlay ? t("Referenzpreis je Regelsatz · Klick auf einen Eintrag in der Legende blendet ihn aus") : tf("{0} Reihenpunkte · ältere Punkte teils gemittelt; Lücken werden nicht überbrückt · Klick öffnet den Snapshot", hist.raw_points);
+  const relevantGaps = marketGaps(hid).filter(g => pts[0]?.ts < g.before && pts.at(-1)?.ts > g.after);
+  if (relevantGaps.length) $("#pcnote").textContent += " · " + relevantGaps.map(gapLabel).join(" ");
   if (pts.length < 2) $("#pc").parentElement.innerHTML = `<div class="empty">${pts.length ? t("Erst ein Datenpunkt – der Verlauf füllt sich stündlich.") : t("Keine Preisdaten im Zeitraum.")}</div>`;
   else if (!ds.length) $("#pc").parentElement.innerHTML = `<div class="empty">${t("Keine Kennzahl ausgewählt – über die Schalter oben einblenden.")}</div>`;
   else timeLineChart($("#pc"), ds, { span, onClick: overlay ? undefined : (pt) => (location.hash = `/snapshot/${hid}/${pt.ts}?item=${id}`) });
@@ -1340,6 +1347,31 @@ function nearestSnap(ts, pts) {
 }
 
 // ============================================================== Snapshot
+async function viewPublishedHistory(r) {
+  const id=+r.parts[1], hid=Number(curHouse(r.params));
+  if (!STATIC || !Number.isSafeInteger(id) || id <= 0) return viewNotFound();
+  const archived=await api(`published-history/${id}`);
+  const e=archived.history[String(hid)];
+  const markets = Object.keys(archived.history).map(Number).filter(x=>houseById(x));
+  const options = markets.map(x=>`<option value="${x}" ${x===hid?"selected":""}>${esc(hname(houseById(x)))}</option>`).join("");
+  const cols=e?.cols || [], rows=e?.rows || [];
+  const title=AHI18N.dispName({name:archived.name,name_en:archived.name_en}) || `Item #${id}`;
+  main.innerHTML=`<div class="pagehead"><h1>${esc(title)} · ${t("Früher veröffentlichte Preisreihe")}</h1></div>
+    <div class="card"><p class="note">${tf("Originaler veröffentlichter Stand vom {0}. Archivansicht, keine aktuellen Preise und keine vollständigen Auktions-Snapshots.", dt(archived.exported_at))}</p>
+    <p><label>${t("Markt")} <select id="publishedMarket">${!markets.includes(hid) ? `<option value="" selected>–</option>` : ""}${options}</select></label> · <a href="#/item/${id}?house=${hid}">${t("Zur aktuellen Item-Seite")}</a></p>
+    ${rows.length ? `<div class="chartbox"><canvas id="publishedChart"></canvas></div>${cols.includes("quantity") ? `<div class="chartbox md mt"><canvas id="publishedQty"></canvas></div>` : ""}` : `<p class="empty">${t("Für diesen Markt gibt es in der archivierten Ansicht keine Reihe.")}</p>`}</div>`;
+  $("#publishedMarket").onchange=(ev)=>{ if (ev.target.value) location.hash=`#/published/${id}?house=${ev.target.value}`; };
+  if (!rows.length) return;
+  const time=cols.indexOf("ts"), count=cols.indexOf("n");
+  const sets=[["min",t("Referenz"),"--s1"],["median",t("Median"),"--s2"],["lowest",t("Günstigstes Angebot"),"--s6"]].filter(x=>cols.includes(x[0])).map(([key,label,color])=>{
+    const pos=cols.indexOf(key); return line(label,rows.map(row=>({x:row[time],y:row[pos],n:row[count]??1})),color);
+  });
+  const span=Math.max(86400,rows.at(-1)[time]-rows[0][time]);
+  timeLineChart($("#publishedChart"),sets,{span});
+  const qty=cols.indexOf("quantity");
+  if (qty>=0) timeLineChart($("#publishedQty"),[line(t("Menge"),rows.map(row=>({x:row[time],y:row[qty],n:row[count]??1})),"--s3")],{span,yTitle:t("Menge"),yFmt:quantity=>num(quantity)});
+}
+
 async function viewSnapshot(r) {
   const hid = +r.parts[1], ts = +r.parts[2];
   const p = { sort: "value", dir: "desc", page: 1, ...r.params };
@@ -1359,6 +1391,8 @@ async function viewSnapshot(r) {
       <div class="kpi"><div class="l">${t("Marktwert")}</div><div class="v">${money(s.snapshot.total_value, { short: true })}</div></div>
       <div class="kpi"><div class="l">${t("Quelle")}</div><div class="v" style="font-size:16px">${esc(s.snapshot.source)}</div><div class="d">${t("importiert")} ${dt(s.snapshot.imported_at)}</div></div>
     </div>
+    ${s.snapshot.published_archive ? `<p class="note">${t("Originaler veröffentlichter Snapshot (Archiv)")}</p>` : ""}
+    ${s.snapshot.comparison_gap ? `<p class="note" data-recovery-comparison>${t("Kein passender Vorwert für diesen Snapshot. Preisänderungen werden nicht angezeigt.")}</p>` : ""}
     ${f ? `<div class="grid g32">
       <div class="card"><div class="cardhead"><h2>${itemLabel({ ...f.item, house_id: hid })} – ${t("Preisstaffel")}</h2></div>
         ${f.ladder ? `<div class="chartbox md"><canvas id="lc"></canvas></div><p class="muted small">${tf("Angebotene Menge je Preisstufe (günstigste {0} Stufen). Tooltip zeigt kumulierte Menge und Gesamtkosten bis zu dieser Stufe.", f.ladder.length)}</p>` :
@@ -1426,6 +1460,7 @@ async function viewCompare(r) {
         <select id="hs" class="right">${houseOptions(house)}</select>
       </div>
       <div class="chartbox" id="cbox"><canvas id="cc"></canvas></div>
+      <p class="muted small" id="compareGap" hidden></p>
     </div>
     <div class="card flush mt" id="ctab"></div>
     <div class="card mt" id="corr"></div>`;
@@ -1454,10 +1489,12 @@ async function viewCompare(r) {
   const idx = p.mode === "idx";
   const ds = d.series.map((s, i) => {
     const first = s.points.find((x) => x.v)?.v;
-    return line(s.name, s.points.map((x) => ({ x: x.ts, y: x.v == null ? null : idx ? (first ? (x.v / first) * 100 : null) : x.v, n: x.n ?? 1 })), SERIES[i]);
+    return line(s.name, s.points.map((x) => ({ x: x.ts, y: x.v == null ? null : idx ? (first ? (x.v / first) * 100 : null) : x.v, n: x.n ?? 1 })), SERIES[i], { gapHouse: house });
   });
   const allPts = d.series.flatMap((s) => s.points);
   const span = allPts.length ? Math.max(...allPts.map((x) => x.ts)) - Math.min(...allPts.map((x) => x.ts)) : 86400;
+  const gaps = marketGaps(house).filter(g => allPts.some(p=>p.ts<g.before) && allPts.some(p=>p.ts>g.after));
+  if (gaps.length) { $("#compareGap").textContent = gaps.map(gapLabel).join(" "); $("#compareGap").hidden = false; }
   timeLineChart($("#cc"), ds, { span, yFmt: idx ? (v) => num(v, 0) : isQty ? (v) => compact(v) : moneyText, yTitle: idx ? t("Index (Start = 100)") : "" });
   const m = (s) => s.summary || {};
   $("#ctab").innerHTML = `<h2>${t("Kennzahlen")}</h2>` + table([

@@ -1,0 +1,80 @@
+name: Publish recovered AH data (18 Dec 2026)
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type RECOVER-20261218 after hourly updates are disabled and drained
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: daten-aktualisieren
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'RECOVER-20261218'
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TZ: Europe/Berlin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Refuse to run while old automation can write
+        run: |
+          test "$(gh api "repos/$GH_REPO/actions/workflows/update.yml" --jq .state)" = disabled_manually
+          test "$(gh api "repos/$GH_REPO/actions/workflows/update.yml/runs?status=in_progress" --jq .total_count)" = 0
+          test "$(gh api "repos/$GH_REPO/actions/workflows/update.yml/runs?status=queued" --jq .total_count)" = 0
+      - name: Read the three pinned incident inputs; no collection or new secret access
+        run: |
+          mkdir -p recovery-work/source recovery-work/scan data
+          gh release download ah-safety-49949685199 --pattern ah.sqlite.gz --dir recovery-work/source
+          gh api "repos/$GH_REPO/actions/artifacts/17258406834/zip" > recovery-work/source/pages.zip
+          gh api "repos/$GH_REPO/actions/artifacts/17258233692/zip" > recovery-work/source/journal.zip
+          python scripts/rebuild_incident_checkpoint_20261218.py scan recovery-work/source/pages.zip recovery-work/scan
+          python scripts/rebuild_incident_checkpoint_20261218.py merge recovery-work/source/ah.sqlite.gz recovery-work/source/journal.zip data/ah.sqlite recovery-work/scan
+      - name: Run tests and build without compaction or a new market pull
+        run: |
+          python -m unittest discover -s tests
+          python run.py publish --no-push
+          test -s site/data/published-history/2770.json
+          test -s site/data/house/7/snap/1797602520.json
+          test -s site/data/house/7/snap/1797620580.json
+          test "$(du --apparent-size --block-size=1 -s site | cut -f1)" -lt 1000000000
+      - name: Protect recovered database before Pages
+        run: |
+          test "$(gh api "repos/$GH_REPO/actions/workflows/update.yml" --jq .state)" = disabled_manually
+          python scripts/checkpoint_db.py publish --db data/ah.sqlite --tag "ah-db-v2-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-bootstrap"
+          python scripts/checkpoint_db.py restore --db recovery-work/verified/ah.sqlite
+          cmp data/ah.sqlite recovery-work/verified/ah.sqlite
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+          retention-days: 1
+  deploy:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - name: Confirm regular automation remains paused
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: test "$(gh api "repos/$GH_REPO/actions/workflows/update.yml" --jq .state)" = disabled_manually
+      - id: pages
+        uses: actions/deploy-pages@v4

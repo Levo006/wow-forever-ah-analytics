@@ -1,0 +1,54 @@
+name: Restore original Pages site (18 Dec 2026)
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type RESTORE-20261218-1502 after hourly updates are disabled and drained
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: daten-aktualisieren
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'RESTORE-20261218-1502'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download exact saved incident archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download 50367528654 --name ah-pages-20261218-recovery-inputs --dir saved
+          file=$(find saved -type f -name pages-50320188989-17236069725.zip -print)
+          test -f "$file"
+          mkdir release
+          python3 scripts/prepare_pages_rollback_20261218.py "$file" release/artifact.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-pages
+          path: release/artifact.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  deploy:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v4

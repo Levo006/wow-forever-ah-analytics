@@ -24,6 +24,7 @@ Lokale Pfade (z. B. der WoW-Account-Ordner) werden NICHT exportiert.
 from __future__ import annotations
 
 import hashlib
+import gzip
 import json
 import os
 import re
@@ -186,11 +187,18 @@ def export_site(con, out_dir: str, history_days: int = 180, snapshot_files: int 
     houses = [h for h in api.houses(con, {})["houses"] if h["snapshots"]]
     stats = {"houses": len(houses), "items": 0, "snap_files": 0}
     item_ids: set[int] = set()
+    archived = {r[0] for r in con.execute("SELECT item_id FROM published_history")}
+    incident_houses = {}
+    for hid, after, before, missing in con.execute("SELECT house_id,after_ts,before_ts,missing_full FROM recovery_gaps ORDER BY house_id,after_ts"):
+        incident_houses.setdefault(hid, []).append({"after":after,"before":before,"missing_full":missing})
 
     for h in houses:
         hid = h["id"]
         hdir = os.path.join(data_dir, "house", str(hid))
         latest = h["last_ts"]
+        incident_gaps = incident_houses.get(hid, [])
+        if incident_gaps:
+            h["history_gaps"] = incident_gaps
         # Zusammenfassung inkl. 14-Tage-Sparkline
         rows = [api._item_row(r) for r in con.execute(
             f"SELECT {api.SUMMARY_COLS} {api.SUMMARY_FROM} WHERE s.house_id=?", (hid,))]
@@ -204,12 +212,21 @@ def export_site(con, out_dir: str, history_days: int = 180, snapshot_files: int 
             """SELECT s.complete, s.run_id, s.source_min_ts, s.source_max_ts, s.id, s.ts, s.source, s.item_count, s.auction_count, s.total_value, s.imported_at,
                       EXISTS(SELECT 1 FROM ladders l WHERE l.snapshot_id = s.id) has_ladder
                FROM snapshots s WHERE s.house_id=? ORDER BY s.ts""", (hid,))]
-        n_files = house_snapshot_files if h.get("kind") == "haus" else snapshot_files
+        n_files = max(2, house_snapshot_files) if incident_gaps else (house_snapshot_files if h.get("kind") == "haus" else snapshot_files)
         with_file = {s["ts"] for s in snaps[-n_files:]} if n_files else set()
         with_ladder = {s["ts"] for s in snaps[-min(ladder_files, n_files):]} if n_files else set()
         for s in snaps:
             s["file"] = 1 if s["ts"] in with_file else 0
             s["has_ladder"] = 1 if s["has_ladder"] and s["ts"] in with_ladder else 0
+        prev = None
+        for s in snaps:
+            if s["file"] and incident_gaps:
+                valid = (prev is not None and s["complete"] == prev["complete"] == 1
+                         and 0 < s["ts"]-prev["ts"] <= 5400
+                         and not any(prev["ts"] < g["before"] and s["ts"] > g["after"] for g in incident_gaps))
+                if not valid:
+                    s["comparison_gap"] = True
+            prev = s
         _write(os.path.join(hdir, "snapshots.json"), snaps)
         prev_ts = None
         for s in snaps:
@@ -217,13 +234,26 @@ def export_site(con, out_dir: str, history_days: int = 180, snapshot_files: int 
                 prices = [dict(r) for r in con.execute(
                     """SELECT p.*, pp.min prev_min FROM prices p
                        LEFT JOIN prices pp ON pp.house_id=p.house_id AND pp.item_id=p.item_id AND pp.ts=?
-                       WHERE p.house_id=? AND p.ts=?""", (prev_ts, hid, s["ts"]))]
+                       WHERE p.house_id=? AND p.ts=?""", (None if s.get("comparison_gap") else prev_ts, hid, s["ts"]))]
                 ladders = {str(r[0]): json.loads(r[1]) for r in con.execute(
                     "SELECT item_id, data FROM ladders WHERE snapshot_id=?", (s["id"],))}                     if s["has_ladder"] else {}
                 _write(os.path.join(hdir, "snap", f"{s['ts']}.json"),
                        {**_columnar(SNAP_FIELDS, prices), "ladders": ladders})
                 stats["snap_files"] += 1
             prev_ts = s["ts"]
+        frozen_count = 0
+        for stamp, manifest, content in con.execute("SELECT ts,manifest,payload FROM published_snapshots WHERE house_id=?", (hid,)):
+            snaps = [s for s in snaps if s["ts"] != stamp]
+            snaps.append({**json.loads(manifest), "published_archive": True})
+            target = os.path.join(hdir, "snap", f"{stamp}.json")
+            existed = os.path.isfile(target)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "wb") as out:
+                out.write(gzip.decompress(content))
+            stats["snap_files"] += not existed
+            frozen_count += 1
+        if frozen_count:
+            _write(os.path.join(hdir,"snapshots.json"), sorted(snaps,key=lambda x:x["ts"]))
         h["quality"] = api.market_quality(con, hid)
         h["latest"] = latest
 
@@ -256,10 +286,12 @@ def export_site(con, out_dir: str, history_days: int = 180, snapshot_files: int 
         hs_rows = info["houses"]
         _write(os.path.join(data_dir, "item", f"{iid}.json"),
                {"item": info["item"], "houses": _columnar(ITEM_HOUSE_FIELDS, hs_rows),
-                "history": hist, "liquidity": info.get("liquidity") or {}})
+                "history": hist, "liquidity": info.get("liquidity") or {}, "published_history_archive": iid in archived})
         if n and n % 1000 == 0:
             log(f"  {n} Items exportiert …")
     stats["items"] = len(item_ids)
+    for iid, payload in con.execute("SELECT item_id,payload FROM published_history"):
+        _write(os.path.join(data_dir, "published-history", f"{iid}.json"), json.loads(payload))
 
     # Rezepte (eine Datei; Bäume und Materialkosten rechnet der Browser)
     rdata = recipes.export_data(con, recipes.group_houses(con))
@@ -295,6 +327,7 @@ def export_site(con, out_dir: str, history_days: int = 180, snapshot_files: int 
 
     meta = {
         "generated_at": int(time.time()),
+        "published_history_archive": bool(archived),
         "catalog_version": 4,
         "market_runs": api.market_runs(con),
         "catalog_coverage": catalog.coverage(con),

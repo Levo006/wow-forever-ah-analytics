@@ -130,6 +130,22 @@ CREATE TABLE IF NOT EXISTS ladders (
     PRIMARY KEY (snapshot_id, item_id)
 ) WITHOUT ROWID;
 
+-- Verified published reference data remain separate from full market snapshots.
+CREATE TABLE IF NOT EXISTS published_history (
+    item_id INTEGER PRIMARY KEY, payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS published_snapshots (
+    house_id INTEGER NOT NULL REFERENCES houses(id),
+    ts INTEGER NOT NULL, manifest TEXT NOT NULL, payload BLOB NOT NULL,
+    PRIMARY KEY(house_id,ts)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS recovery_gaps (
+    house_id INTEGER NOT NULL REFERENCES houses(id),
+    after_ts INTEGER NOT NULL, before_ts INTEGER NOT NULL,
+    missing_full INTEGER, CHECK (before_ts > after_ts),
+    PRIMARY KEY(house_id,after_ts,before_ts)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS item_summary (
     house_id     INTEGER NOT NULL,
     item_id      INTEGER NOT NULL,
@@ -564,6 +580,27 @@ def is_daily_ts(ts: int) -> bool:
     return ts % 86400 == DAILY_OFFSET
 
 
+def record_incident_resume_gap(con):
+    """Freeze the first post-journal full observation before normal compaction."""
+    pairs = con.execute("""
+        SELECT g.house_id, g.before_ts,
+               (SELECT MIN(s.ts) FROM snapshots s
+                WHERE s.house_id=g.house_id AND s.ts>g.before_ts
+                  AND s.source='battlenet' AND s.complete=1)
+        FROM recovery_gaps g JOIN published_snapshots p
+          ON p.house_id=g.house_id AND p.ts=g.after_ts
+        WHERE g.missing_full IS NULL AND NOT EXISTS (
+            SELECT 1 FROM recovery_gaps known
+            WHERE known.house_id=g.house_id AND known.after_ts=g.before_ts)
+    """).fetchall()
+    gaps = [(h, anchor, first) for h, anchor, first in pairs
+            if first is not None and first-anchor > 5400]
+    if gaps:
+        with transaction(con):
+            con.executemany("INSERT OR IGNORE INTO recovery_gaps VALUES (?,?,?,NULL)", gaps)
+    return len(gaps)
+
+
 def compact(con, hourly_days: int = 7, keep_days: int = 180, house_hourly_days: int = 2,
             house_keep_days: int = 14, log=print) -> dict:
     """Verdichtet stündliche Daten älter als ``hourly_days`` zu einem Wert pro Tag.
@@ -574,6 +611,7 @@ def compact(con, hourly_days: int = 7, keep_days: int = 180, house_hourly_days: 
     ``house_hourly_days`` stündlich, ``house_keep_days`` insgesamt – die beiden
     Sammelmärkte tragen die lange Historie. Ohne das wüchse die Datenbank auf ~1 GB.
     """
+    record_incident_resume_gap(con)
     stats = {"days": 0, "deleted": 0}
     stats["rows_before"] = con.execute("SELECT COUNT(*) FROM prices").fetchone()[0]
     d = DAILY_OFFSET
